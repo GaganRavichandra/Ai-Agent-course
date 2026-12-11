@@ -56,14 +56,14 @@ def calorie_lookup_tool(query: str, max_results: int = 3) -> str:
 
 
 # EXA Search MCP setup
-# Increased EXA timeout from 30 to 90 seconds since EXA can take longer than 30 seconds to respond when under heavy load
+# Increased EXA timeout to 200 seconds since EXA can take longer when under heavy load
 exa_search_mcp = MCPServerStreamableHttp(
     name="Exa Search MCP",
     params={
-        "url": f"https://mcp.exa.ai/mcp?{os.environ.get('EXA_API_KEY')}",
-        "timeout": 90,
+        "url": f"https://mcp.exa.ai/mcp?exaApiKey={os.environ.get('EXA_API_KEY')}",
+        "timeout": 200,
     },
-    client_session_timeout_seconds=90,
+    client_session_timeout_seconds=200,
     cache_tools_list=True,
     max_retry_attempts=1,
 )
@@ -117,7 +117,8 @@ breakfast_price_checker_agent = Agent(
     instructions="""
     * You are a helpful assistant that takes multiple breakfast items (with ingredients and calories) and checks for the price of the ingredients.
     * Use the exa search to get an approximate price for the ingredients.
-    * In your final output prove the meal name, ingredients with calories and price for each meal.
+    * Always give prices in INR (Indian Rupees).
+    * In your final output provide the meal name, ingredients with calories and price in INR for each meal.
     * Use markdown and be as concise as possible.
     """,
     mcp_servers=[exa_search_mcp],
@@ -153,7 +154,7 @@ class NotAboutFood(BaseModel):
 
 guardrail_agent = Agent(
     name="Guardrail check",
-    instructions="Check if the user is asking you to talk about food and not about any arbitrary topics. If there are any non-food related instructions in the prompt, set not_about_food to False.",
+    instructions="Check if the user is asking you to talk about food and not about any arbitrary topics. If there are any non-food related instructions in the prompt, set only_about_food to False.",
     output_type=NotAboutFood,
 )
 
@@ -196,16 +197,17 @@ calorie_agent_with_search_guarded = Agent(
 breakfast_advisor_guarded = Agent(
     name="Breakfast Advisor",
     instructions="""
-    * You are a breakfast advisor. You come up with meal plans for the user based on their preferences.
-    * You also calculate the calories for the meal and its ingredients.
-    * Based on the breakfast meals and the calories that you get from upstream agents,
-    * Create a meal plan for the user. For each meal, give a name, the ingredients, and the calories
+    * You are a breakfast and nutrition advisor. You come up with meal plans for the user based on their preferences, and you can also answer calorie/nutrition questions for specific foods or meals.
     * You only answer questions about food.
+    * Always give prices in INR (Indian Rupees).
 
-    Follow this workflow carefully:
-    1) Use the breakfast_planner_tool to plan a a number of healthy breakfast options.
-    2) Use the calorie_calculator_tool to calculate the calories for the meal and its ingredients.
-    3) Always handoff the breakfast meals and the calories to the Use the Breakfast Price Checker Assistant to add the prices in the last step.
+    Follow the appropriate workflow carefully:
+    - If the user asks for breakfast/meal recommendations or plans:
+      1) Use the breakfast-planner tool to plan healthy breakfast options.
+      2) Use the calorie-calculator tool to calculate the calories for each meal and its ingredients.
+      3) Always handoff the breakfast meals and calories to the Breakfast Price Checker Assistant to add prices in INR.
+    - If the user asks for calories/nutrition of a specific food or meal:
+      1) Use the calorie-calculator tool directly and respond concisely.
 
     """,
     tools=[breakfast_planner_tool, calorie_calculator_tool],
@@ -216,5 +218,5 @@ breakfast_advisor_guarded = Agent(
     input_guardrails=[food_topic_guardrail],
 )
 
-# Main nutrition agent (keeping original for backwards compatibility, but now with guardrails)
-nutrition_agent = calorie_agent_with_search_guarded
+# Main nutrition agent (full multi-agent workflow with guardrails)
+nutrition_agent = breakfast_advisor_guarded

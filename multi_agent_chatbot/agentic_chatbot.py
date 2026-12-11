@@ -28,30 +28,33 @@ async def on_message(message: cl.Message):
     )
 
     msg = cl.Message(content="")
-    async for event in result.stream_events():
-        # Stream final message text to screen
-        if event.type == "raw_response_event" and isinstance(
-            event.data, ResponseTextDeltaEvent
-        ):
-            await msg.stream_token(token=event.data.delta)
-            print(event.data.delta, end="", flush=True)
+    try:
+        async for event in result.stream_events():
+            # Stream final message text to screen
+            if event.type == "raw_response_event" and isinstance(
+                event.data, ResponseTextDeltaEvent
+            ):
+                await msg.stream_token(token=event.data.delta)
+                print(event.data.delta, end="", flush=True)
 
-        elif (
-            event.type == "raw_response_event"
-            and hasattr(event.data, "item")
-            and hasattr(event.data.item, "type")
-            and event.data.item.type == "function_call"
-            and len(event.data.item.arguments) > 0
-        ):
-            with cl.Step(name=f"{event.data.item.name}", type="tool") as step:
-                step.input = event.data.item.arguments
-                print(
-                    f"\nTool call: {
-                        event.data.item.name} with args: {
-                        event.data.item.arguments}"
-                )
+            elif (
+                event.type == "raw_response_event"
+                and hasattr(event.data, "item")
+                and hasattr(event.data.item, "type")
+                and event.data.item.type == "function_call"
+                and len(event.data.item.arguments) > 0
+            ):
+                with cl.Step(name=f"{event.data.item.name}", type="tool") as step:
+                    step.input = event.data.item.arguments
+                    print(
+                        f"\nTool call: {event.data.item.name} with args: {event.data.item.arguments}"
+                    )
 
-    await msg.update()
+        await msg.update()
+    except InputGuardrailTripwireTriggered:
+        await cl.Message(
+            content="Sorry, I only assist with food, nutrition, calories, and meal planning questions."
+        ).send()
 
 
 @cl.password_auth_callback
