@@ -50,10 +50,16 @@ async def on_message(message: cl.Message):
                         f"\nTool call: {event.data.item.name} with args: {event.data.item.arguments}"
                     )
 
+        if not msg.content and result.final_output:
+            msg.content = str(result.final_output)
         await msg.update()
     except InputGuardrailTripwireTriggered:
         await cl.Message(
             content="Sorry, I only assist with food, nutrition, calories, and meal planning questions."
+        ).send()
+    except Exception as e:
+        await cl.Message(
+            content=f"Error from AI provider: {type(e).__name__}: {e}"
         ).send()
 
 

@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import chromadb
+import dotenv
 from agents import (
     Agent,
     GuardrailFunctionOutput,
@@ -10,9 +11,26 @@ from agents import (
     TResponseInputItem,
     function_tool,
     input_guardrail,
+    set_default_openai_api,
+    set_default_openai_client,
+    set_tracing_disabled,
 )
 from agents.mcp import MCPServerStreamableHttp
+from openai import AsyncOpenAI
 from pydantic import BaseModel
+
+dotenv.load_dotenv()
+
+# Allow using any OpenAI-compatible provider (e.g. Gemini, Groq, GitHub Models) when OPENAI_BASE_URL is set
+_openai_base_url = os.environ.get("OPENAI_BASE_URL")
+if _openai_base_url:
+    _custom_client = AsyncOpenAI(
+        base_url=_openai_base_url,
+        api_key=os.environ.get("OPENAI_API_KEY") or os.environ.get("GEMINI_API_KEY"),
+    )
+    set_default_openai_client(_custom_client, use_for_tracing=False)
+    set_default_openai_api("chat_completions")
+    set_tracing_disabled(True)
 
 # This is the same code as in the rag.ipynb notebook
 
