@@ -1,8 +1,10 @@
+import json
 import os
 from pathlib import Path
 
 import chromadb
 import dotenv
+import httpx
 from agents import (
     Agent,
     GuardrailFunctionOutput,
@@ -21,12 +23,102 @@ from pydantic import BaseModel
 
 dotenv.load_dotenv()
 
+
+class _ThoughtSigStream(httpx.AsyncByteStream):
+    """Passes streaming bytes through while recording Gemini tool_call extra_content."""
+
+    def __init__(self, inner: httpx.AsyncByteStream, sigs: dict[str, dict], is_sse: bool):
+        self._inner = inner
+        self._sigs = sigs
+        self._is_sse = is_sse
+        self._buf = b""
+
+    def _scan_payload(self, obj: object) -> None:
+        if not isinstance(obj, dict):
+            return
+        for choice in obj.get("choices") or []:
+            if not isinstance(choice, dict):
+                continue
+            for container_key in ("delta", "message"):
+                part = choice.get(container_key)
+                if isinstance(part, dict):
+                    for tc in part.get("tool_calls") or []:
+                        if isinstance(tc, dict) and tc.get("id") and tc.get("extra_content"):
+                            self._sigs[tc["id"]] = tc["extra_content"]
+
+    async def __aiter__(self):
+        async for chunk in self._inner:
+            self._buf += chunk
+            if self._is_sse:
+                while b"\n" in self._buf:
+                    line, self._buf = self._buf.split(b"\n", 1)
+                    text = line.decode("utf-8", errors="ignore").strip()
+                    if text.startswith("data:") and text != "data: [DONE]":
+                        try:
+                            self._scan_payload(json.loads(text[5:].strip()))
+                        except Exception:
+                            pass
+            yield chunk
+        if not self._is_sse and self._buf:
+            try:
+                self._scan_payload(json.loads(self._buf.decode("utf-8", errors="ignore")))
+            except Exception:
+                pass
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+class _ThoughtSignatureTransport(httpx.AsyncBaseTransport):
+    """Preserves Gemini thought_signature extra_content across openai-agents 0.3.0 turns."""
+
+    def __init__(self) -> None:
+        self._transport = httpx.AsyncHTTPTransport()
+        self._sigs: dict[str, dict] = {}
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/chat/completions"):
+            try:
+                raw_bytes = await request.aread()
+                headers = dict(request.headers)
+                headers["accept-encoding"] = "identity"
+                if raw_bytes:
+                    body = json.loads(raw_bytes.decode("utf-8"))
+                    changed = False
+                    for msg in body.get("messages") or []:
+                        if isinstance(msg, dict) and msg.get("role") == "assistant":
+                            for tc in msg.get("tool_calls") or []:
+                                if isinstance(tc, dict) and "extra_content" not in tc:
+                                    sig = self._sigs.get(tc.get("id", ""))
+                                    if sig:
+                                        tc["extra_content"] = sig
+                                        changed = True
+                    if changed:
+                        raw_bytes = json.dumps(body).encode("utf-8")
+                        headers["content-length"] = str(len(raw_bytes))
+                request = httpx.Request(
+                    request.method, request.url, headers=headers, content=raw_bytes
+                )
+            except Exception:
+                pass
+
+        resp = await self._transport.handle_async_request(request)
+        ctype = resp.headers.get("content-type", "")
+        is_sse = "text/event-stream" in ctype
+        resp.stream = _ThoughtSigStream(resp.stream, self._sigs, is_sse)
+        return resp
+
+    async def aclose(self) -> None:
+        await self._transport.aclose()
+
+
 # Allow using any OpenAI-compatible provider (e.g. Gemini, Groq, GitHub Models) when OPENAI_BASE_URL is set
 _openai_base_url = os.environ.get("OPENAI_BASE_URL")
 if _openai_base_url:
     _custom_client = AsyncOpenAI(
         base_url=_openai_base_url,
         api_key=os.environ.get("OPENAI_API_KEY") or os.environ.get("GEMINI_API_KEY"),
+        http_client=httpx.AsyncClient(transport=_ThoughtSignatureTransport()),
     )
     set_default_openai_client(_custom_client, use_for_tracing=False)
     set_default_openai_api("chat_completions")
